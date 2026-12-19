@@ -1,0 +1,73 @@
+name: Build Windows Portable (PR #176 + #179)
+
+on:
+  push:
+    branches: [pr-176-179-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-windows-portable-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Build Windows portable executables
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install frontend dependencies and build
+        run: |
+          npm ci
+          npm run build
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          shared-key: portable-windows
+
+      - name: Run Rust unit tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Build release executables
+        run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Stage executables and checksums
+        shell: pwsh
+        run: |
+          $out = "artifacts/windows-portable"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item "src-tauri/target/release/agy-switch.exe" "$out/"
+          Copy-Item "src-tauri/target/release/agy-switch-desktop.exe" "$out/"
+          $commit = (git rev-parse --short HEAD).Trim()
+          @(
+            "branch: $env:GITHUB_REF_NAME"
+            "commit: $commit"
+            "included: v4.10.20 (e290af1) + PR #176 + PR #179"
+            "built_at: $(Get-Date -Format 'o')"
+          ) | Set-Content "$out/BUILD_INFO.txt" -Encoding utf8
+          Get-FileHash "$out/*.exe" -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content "$out/SHA256SUMS.txt" -Encoding ascii
+          Get-ChildItem $out | Select-Object Name, Length
+
+      - name: Upload Windows portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agy-switch-windows-portable
+          path: artifacts/windows-portable/
+          if-no-files-found: error
+          retention-days: 30
